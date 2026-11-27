@@ -1,0 +1,30 @@
+[project]
+name = "comfyui-vecshape"
+description = "ComfyUI nodes for VecShape: single-image 3D mesh generation."
+version = "0.1.0"
+license = { file = "LICENSE" }
+dependencies = [
+    "transformers>=4.56",
+    "huggingface-hub>=0.34",
+    "safetensors>=0.4",
+    "numpy>=1.26",
+    "Pillow>=10",
+    "scikit-image>=0.22,<0.27",
+    "trimesh>=4.5",
+    "pyfqmr",
+    "timm>=1.0",
+    "kornia>=0.7",
+    "einops>=0.8",
+    "tqdm",
+]
+
+[project.urls]
+Repository = "https://github.com/visualbruno/ComfyUI-VecShape"
+#  Used by Comfy Registry https://registry.comfy.org
+Documentation = "https://github.com/visualbruno/ComfyUI-VecShape/wiki"
+"Bug Tracker" = "https://github.com/visualbruno/ComfyUI-VecShape/issues"
+
+[tool.comfy]
+PublisherId = "visualbruno"
+DisplayName = "ComfyUI-VecShape"
+Icon = ""

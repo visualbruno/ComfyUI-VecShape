@@ -1,0 +1,13 @@
+# torch, torchvision, opencv and flash-attn are expected to be installed in the ComfyUI environment already.
+transformers>=4.56
+huggingface-hub>=0.34
+safetensors>=0.4
+numpy>=1.26
+Pillow>=10
+scikit-image>=0.22,<0.27
+trimesh>=4.5
+pyfqmr
+timm>=1.0
+kornia>=0.7
+einops>=0.8
+tqdm
