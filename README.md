@@ -18,7 +18,7 @@ pip install -r requirements.txt
 
 **Load VecShape Model** lists the Hugging Face repository (`wushuang98/VecShape`). The repository's files go directly in `ComfyUI/models/vecshape/` (`model_index.json`, `dit/`, `vae_decoder/`, …). The node uses them if they're already there. Otherwise it downloads the repository into that folder (~17 GB) the first time it runs, and an interrupted download resumes on the next run. Paths from `extra_model_paths.yaml` under the `vecshape` key are also checked, and new downloads go to the first one.
 
-DINOv2-large (`facebook/dinov2-large`) and BiRefNet (`ZhengPeng7/BiRefNet`) download from Hugging Face on first use.
+DINOv2-large (`facebook/dinov2-large`) and BiRefNet (`ZhengPeng7/BiRefNet`) download into the Hugging Face cache on first use. After that, they load from the cache without contacting the Hub.
 
 ## Nodes
 

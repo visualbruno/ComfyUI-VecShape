@@ -19,7 +19,7 @@ from .vecshape import VecShapePipeline
 from .vecshape.models.image_encoder import DINOv2FeatureExtractor
 from .vecshape.pipeline import _active
 from .vecshape.schedulers import sample_velocity
-from .vecshape.utils.image import prepare_image
+from .vecshape.utils.image import BackgroundRemover, prepare_image
 
 log = logging.getLogger("ComfyUI-VecShape")
 
@@ -62,6 +62,41 @@ def _ensure_model(repo_id):
     if not _is_complete(target):
         raise FileNotFoundError(f"Download of {repo_id} to {target} is incomplete")
     return target
+
+
+def _from_cache_or_hub(build, name):
+    """Build a Hugging Face model from the local cache, contacting the Hub only if it is missing.
+
+    ``build(local_files_only)`` constructs the model. Loading cache-first avoids transformers'
+    per-load HEAD requests that check the Hub for newer revisions.
+    """
+    try:
+        return build(True)
+    except OSError:
+        log.info("%s not found in the Hugging Face cache; downloading it", name)
+        return build(False)
+
+
+def _ensure_image_encoder(pipe):
+    if pipe.image_encoder is None:
+        vision = pipe.vision
+        pipe.image_encoder = _from_cache_or_hub(
+            lambda offline: DINOv2FeatureExtractor(
+                vision["model"], vision.get("revision"), vision["image_size"], offline or pipe.local_files_only
+            ),
+            vision["model"],
+        )
+    return pipe.image_encoder
+
+
+def _remove_background(pipe, image):
+    """Run VecShape's BiRefNet segmentation, loading the segmenter cache-first."""
+    if pipe._remover is None:
+        pipe._remover = _from_cache_or_hub(
+            lambda offline: BackgroundRemover(pipe.vision, local_files_only=offline or pipe.local_files_only),
+            "ZhengPeng7/BiRefNet",
+        )
+    return pipe.remove_background(image)
 
 
 def _to_pil(image, mask):
@@ -146,7 +181,7 @@ class VecShapeRemoveBackground(IO.ComfyNode):
         mm.free_memory(2 * 1024**3, mm.get_torch_device())
         masks = []
         for item in image:
-            rgba = vecshape_model.remove_background(_to_pil(item, None).convert("RGB"))
+            rgba = _remove_background(vecshape_model, _to_pil(item, None).convert("RGB"))
             masks.append(torch.from_numpy(np.asarray(rgba)[..., 3].astype(np.float32) / 255.0))
         return IO.NodeOutput(image[..., :3], torch.stack(masks))
 
@@ -216,12 +251,8 @@ class VecShapeImageToMesh(IO.ComfyNode):
             source = _to_pil(image[index], item_mask)
 
             with torch.cuda.device(device):
-                if pipe.image_encoder is None:
-                    pipe.image_encoder = DINOv2FeatureExtractor(
-                        pipe.vision["model"], pipe.vision.get("revision"), pipe.vision["image_size"],
-                        pipe.local_files_only,
-                    )
-                pixels = prepare_image(source, device, pipe.vision, pipe.remove_background)
+                _ensure_image_encoder(pipe)
+                pixels = prepare_image(source, device, pipe.vision, lambda rgb: _remove_background(pipe, rgb))
                 previews.append(pixels[0].permute(1, 2, 0).float().cpu())
                 with _active(pipe.image_encoder, device):
                     cond = pipe.image_encoder(pixels)
