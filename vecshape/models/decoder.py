@@ -5,9 +5,9 @@
 # See NOTICE for the full FlashVDM license, attribution and scope.
 
 import torch
-from flash_attn import flash_attn_func
 from torch import nn
 
+from .attention import attention
 from .vecset_dit import MLP
 
 
@@ -61,7 +61,7 @@ class DecoderBlock(nn.Module):
     def forward(self, shape_features):
         projections = self.packed(self.attention_norm(shape_features)).unflatten(-1, (self.heads, -1))
         query, key, value = projections.chunk(3, dim=-1)
-        attended = flash_attn_func(
+        attended = attention(
             self.query_norm(query).to(value.dtype), self.key_norm(key).to(value.dtype), value
         )
         shape_features = shape_features + self.output(attended.flatten(2))
@@ -75,7 +75,7 @@ def attend_region(queries, keys, values, stride, divisor):
     selected = ranks.transpose(1, 2).unsqueeze(-1).expand(-1, -1, -1, keys.size(-1))
     keys = keys.gather(1, selected).to(values.dtype)
     values = values.gather(1, selected)
-    return flash_attn_func(queries.to(values.dtype), keys, values)
+    return attention(queries.to(values.dtype), keys, values)
 
 
 class GeoDecoder(nn.Module):

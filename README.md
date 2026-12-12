@@ -6,9 +6,9 @@ The meshes use ComfyUI's native `MESH` type, so they connect directly to core no
 
 ## Requirements
 
-- An NVIDIA GPU with FlashAttention 2 support. Peak VRAM is about 9 GB at the default settings.
+- A CUDA-compatible GPU (NVIDIA or ROCm/AMD supported by PyTorch). Peak VRAM is about 9 GB at the default settings.
 - About 10 GB of free system RAM. The DiT is loaded in FP16 (~7.5 GB), and the shape decoder takes ~2.4 GB.
-- `flash-attn` 2.x installed in the ComfyUI Python environment. On Windows, install a prebuilt wheel that matches your Python, torch and CUDA versions.
+- Attention backend: uses **Comfy Kitchen INT8 attention** (bundled with ComfyUI) by default when supported (NVIDIA SM75+ / AMD RDNA3+), with optional **FlashAttention 2** (`flash-attn` 2.x) and **PyTorch SDPA** fallback. No `flash-attn` installation is required.
 
 ```bash
 pip install -r requirements.txt
@@ -24,7 +24,7 @@ DINOv2-large (`facebook/dinov2-large`) and BiRefNet (`ZhengPeng7/BiRefNet`) down
 
 | Node | Purpose |
 | --- | --- |
-| **Load VecShape Model** | Loads the DiT and shape decoder, downloading them to `models/vecshape/` if they're missing. Weights stay in system RAM, and each phase moves to the GPU only while it runs. |
+| **Load VecShape Model** | Loads the DiT and shape decoder, downloading them to `models/vecshape/` if they're missing, and selects the attention backend (`auto`, `comfy_kitchen`, `flash_attn`, or `sdpa`). Weights stay in system RAM, and each phase moves to the GPU only while it runs. |
 | **VecShape Image to Mesh** | Image (+ optional mask) → `MESH`, plus the `conditioning_image` the model actually saw. Each image in a batch produces one mesh (seed + i). |
 | **VecShape Remove Background** | Runs the BiRefNet segmentation that VecShape uses internally and outputs `image` + `mask`. Use it to inspect or edit the mask. |
 
@@ -43,7 +43,8 @@ The example workflow is in `example_workflows/vecshape_image_to_mesh.json`.
 ## Notes
 
 - Without a mask, upstream VecShape conditions on an image with red and blue swapped. Its code keeps this deliberately ("kept the segmenter's RGB channel order") for parity with the original inference. The node reproduces this behaviour, and `conditioning_image` shows it. With a mask or an RGBA input, the colors are correct. The channel order affects the DINOv2 features, not the output's color, because the mesh is untextured.
-- The `vecshape/` folder is vendored from the VecShape repository (commit `d92b1cb`) with two changes:
+- The `vecshape/` folder is vendored from the VecShape repository (commit `d92b1cb`) with three changes:
+  - `models/attention.py`, `models/vecset_dit.py`, `models/decoder.py`, and `pipeline.py` dispatch attention across Comfy Kitchen INT8 attention, optional FlashAttention 2, and PyTorch SDPA instead of requiring `flash-attn`.
   - `models/checkpoint.py` streams the DiT weights and casts Linear layers to FP16 one tensor at a time, which halves peak RAM during loading.
   - `schedulers/velocity_prediction_sampler.py` accepts a per-step `callback`, which drives the ComfyUI progress bar and lets you cancel a run.
 
