@@ -16,6 +16,7 @@ from comfy_api.latest import IO, Types
 from comfy_extras.nodes_save_3d import pack_variable_mesh_batch
 
 from .vecshape import VecShapePipeline
+from .vecshape.models.attention import ATTENTION_BACKENDS, resolve_backend, use_attention_backend
 from .vecshape.models.image_encoder import DINOv2FeatureExtractor
 from .vecshape.pipeline import _active
 from .vecshape.schedulers import sample_velocity
@@ -127,6 +128,14 @@ def _orient_outward(vertices, faces):
     return faces
 
 
+def _comfy_preferred_attention():
+    if getattr(mm, "comfy_kitchen_attention_enabled", lambda: False)():
+        return "comfy_kitchen"
+    if getattr(mm, "flash_attention_enabled", lambda: False)():
+        return "flash_attn"
+    return None
+
+
 class VecShapeModelLoader(IO.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -142,16 +151,28 @@ class VecShapeModelLoader(IO.ComfyNode):
             inputs=[
                 IO.Combo.Input("model", options=HF_REPOS,
                                tooltip=f"Hugging Face repository; its files are stored in models/{MODEL_FOLDER}/."),
+                IO.Combo.Input(
+                    "attention_backend",
+                    options=list(ATTENTION_BACKENDS),
+                    default="auto",
+                    tooltip=(
+                        "Attention implementation for the DiT and shape decoder. "
+                        "'auto' prefers Comfy Kitchen INT8 attention, then FlashAttention 2, then PyTorch SDPA "
+                        "(respecting ComfyUI --use-ck-attention / --use-flash-attention flags)."
+                    ),
+                ),
             ],
             outputs=[VecShapeModel.Output(display_name="vecshape_model")],
         )
 
     @classmethod
-    def execute(cls, model) -> IO.NodeOutput:
+    def execute(cls, model, attention_backend="auto") -> IO.NodeOutput:
+        device = mm.get_torch_device()
+        resolved = resolve_backend(attention_backend, device=device, preferred=_comfy_preferred_attention())
         source = _ensure_model(model)
-        log.info("Loading VecShape from %s", source)
-        pipeline = VecShapePipeline.from_pretrained(source)
-        pipeline.to(mm.get_torch_device())
+        log.info("Loading VecShape from %s (attention: %s)", source, resolved)
+        pipeline = VecShapePipeline.from_pretrained(source, attention_backend=resolved)
+        pipeline.to(device)
         return IO.NodeOutput(pipeline)
 
 
@@ -261,20 +282,21 @@ class VecShapeImageToMesh(IO.ComfyNode):
                 generator = torch.Generator(device=device).manual_seed((seed + index) % 2**64)
                 latents = torch.randn((1, num_latents, pipe.dit.latent_dim), device=device,
                                       dtype=torch.float32, generator=generator)
-                with _active(pipe.dit, device):
-                    latents = sample_velocity(
-                        pipe.dit, latents, cond, steps=steps, guidance_scale=guidance_scale,
-                        training_timesteps=pipe.sampling["training_timesteps"], callback=on_step,
-                    )
-                del cond
+                with use_attention_backend(pipe.attention_backend, device, preferred=_comfy_preferred_attention()):
+                    with _active(pipe.dit, device):
+                        latents = sample_velocity(
+                            pipe.dit, latents, cond, steps=steps, guidance_scale=guidance_scale,
+                            training_timesteps=pipe.sampling["training_timesteps"], callback=on_step,
+                        )
+                    del cond
 
-                mm.throw_exception_if_processing_interrupted()
-                with _active(pipe.decoder, device):
-                    shape_features = pipe.decoder((1.0 / pipe.latent_scale) * latents + pipe.latent_shift)
-                pbar.update(1)
-                with _active(pipe.decoder.field, device):
-                    volume = grid.sample(pipe.decoder.field, shape_features)
-                del shape_features, latents
+                    mm.throw_exception_if_processing_interrupted()
+                    with _active(pipe.decoder, device):
+                        shape_features = pipe.decoder((1.0 / pipe.latent_scale) * latents + pipe.latent_shift)
+                    pbar.update(1)
+                    with _active(pipe.decoder.field, device):
+                        volume = grid.sample(pipe.decoder.field, shape_features)
+                    del shape_features, latents
 
             mesh = grid.extract(volume)
             del volume

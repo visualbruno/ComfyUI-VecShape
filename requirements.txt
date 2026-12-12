@@ -1,4 +1,4 @@
-# torch, torchvision, opencv and flash-attn are expected to be installed in the ComfyUI environment already.
+# torch, torchvision, opencv and comfy-kitchen are expected to be installed in the ComfyUI environment already.
 transformers>=4.56
 huggingface-hub>=0.34
 safetensors>=0.4

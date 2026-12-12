@@ -8,6 +8,7 @@ from huggingface_hub.errors import EntryNotFoundError
 import torch
 
 from .models import ShapeVAEDecoder, VecSetDiT
+from .models.attention import use_attention_backend
 from .models.checkpoint import load_model, read_config
 from .models.image_encoder import DINOv2FeatureExtractor
 from .schedulers import sample_velocity
@@ -27,11 +28,12 @@ def _active(module, device):
 
 
 class VecShapePipeline:
-    def __init__(self, repo, *, revision, local_files_only):
+    def __init__(self, repo, *, revision, local_files_only, attention_backend="auto"):
         local = Path(repo).expanduser()
         self.repo = local if local.is_dir() else str(repo)
         self.revision = revision
         self.local_files_only = local_files_only or constants.HF_HUB_OFFLINE
+        self.attention_backend = attention_backend
         self.device = torch.device("cpu")
         try:
             config = self._read_config("config.json")
@@ -59,10 +61,15 @@ class VecShapePipeline:
     @classmethod
     def from_pretrained(
         cls, pretrained_model_name_or_path, *, revision=None,
-        local_files_only=False,
+        local_files_only=False, attention_backend="auto",
     ):
         """Load from a Hugging Face model ID or a directory with per-component safetensors."""
-        return cls(pretrained_model_name_or_path, revision=revision, local_files_only=local_files_only)
+        return cls(
+            pretrained_model_name_or_path,
+            revision=revision,
+            local_files_only=local_files_only,
+            attention_backend=attention_backend,
+        )
 
     def _model_file(self, filename):
         if isinstance(self.repo, Path):
@@ -78,7 +85,7 @@ class VecShapePipeline:
         """Select the GPU used by each inference phase."""
         self.device = torch.device(device)
         if self.device.type != "cuda" or not torch.cuda.is_available():
-            raise ValueError("Stage 1 inference requires a CUDA GPU with FlashAttention 2 support")
+            raise ValueError("Stage 1 inference requires a CUDA-compatible GPU")
         if self.device.index is None:
             self.device = torch.device("cuda", torch.cuda.current_device())
         return self
@@ -124,14 +131,15 @@ class VecShapePipeline:
             cond = self.image_encoder(pixels)
         shape = (1, num_latents, self.dit.latent_dim)
         latents = torch.randn(shape, device=self.device, dtype=torch.float32, generator=generator)
-        with _active(self.dit, self.device):
-            latents = sample_velocity(
-                self.dit, latents, cond, steps=num_inference_steps, guidance_scale=guidance_scale,
-                training_timesteps=self.sampling["training_timesteps"],
-            )
-        with _active(self.decoder, self.device):
-            shape_features = self.decoder((1.0 / self.latent_scale) * latents + self.latent_shift)
-        with _active(self.decoder.field, self.device):
-            volume = self.grid.sample(self.decoder.field, shape_features)
+        with use_attention_backend(self.attention_backend, self.device):
+            with _active(self.dit, self.device):
+                latents = sample_velocity(
+                    self.dit, latents, cond, steps=num_inference_steps, guidance_scale=guidance_scale,
+                    training_timesteps=self.sampling["training_timesteps"],
+                )
+            with _active(self.decoder, self.device):
+                shape_features = self.decoder((1.0 / self.latent_scale) * latents + self.latent_shift)
+            with _active(self.decoder.field, self.device):
+                volume = self.grid.sample(self.decoder.field, shape_features)
         mesh = self.grid.extract(volume)
         return mesh.clean(target_faces)
